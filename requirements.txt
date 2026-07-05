@@ -1,0 +1,10 @@
+numpy
+scipy
+rasterio
+gdal
+pyproj
+xarray
+rioxarray
+matplotlib
+scikit-image
+scikit-learn
