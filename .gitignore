@@ -4,3 +4,21 @@ __pycache__/
 .pytest_cache/ 
 outputs/ 
 .ipynb_checkpoints/ 
+[main 9b2bd79] Add sample datasetsecho
+ 16 files changed, 24 insertions(+)
+ create mode 100644 Data/Landsat/Landsat_070523_LST.tif
+ create mode 100644 Data/Landsat/Landsat_070523_LST.tif.aux.xml
+ create mode 100644 Data/Landsat/Landsat_130222_LST.tif
+ create mode 100644 Data/Landsat/Landsat_141222_LST.tif
+ create mode 100644 Data/Landsat/Landsat_171223_LST.tif
+ create mode 100644 Data/Landsat/Landsat_180422_LST.tif
+ create mode 100644 Data/Landsat/Landsat_200522_LST.tif
+ create mode 100644 Data/Landsat/Landsat_240223_LST.tif
+ create mode 100644 Data/MODIS/Modis_070523_LST.tif
+ create mode 100644 Data/MODIS/Modis_070523_LST.tif.aux.xml
+ create mode 100644 Data/MODIS/Modis_130222_LST.tif
+ create mode 100644 Data/MODIS/Modis_141222_LST.tif
+ create mode 100644 Data/MODIS/Modis_171223_LST.tif
+ create mode 100644 Data/MODIS/Modis_180422_LST.tif
+ create mode 100644 Data/MODIS/Modis_200522_LST.tif
+ create mode 100644 Data/MODIS/Modis_240223_LST.tif
