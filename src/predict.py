@@ -1,0 +1,184 @@
+import sys
+from pathlib import Path
+sys.path.append(str(Path(__file__).resolve().parent.parent))
+
+import os
+import torch
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import math
+
+from src import config
+from src.data_io import load_scene, HAS_RASTERIO, list_pairs
+if HAS_RASTERIO:
+    import rasterio
+else:
+    import tifffile
+
+from src.models import get_model
+from src.metrics import evaluate_pairs
+
+def get_pad(size, patch, stride):
+    n = math.ceil(max(0, size - patch) / stride) + 1
+    target = (n - 1) * stride + patch
+    return target - size
+
+def predict_scene(model_ckpt_path, date):
+    if str(date) not in Path(model_ckpt_path).name:
+        raise ValueError(f"Checkpoint mismatch! Expected {date} in filename {model_ckpt_path}")
+        
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    model = get_model('unet').to(device)
+    model.load_state_dict(torch.load(model_ckpt_path, map_location=device))
+    model.eval()
+    
+    modis, valid_mask, meta = load_scene('modis', date)
+    
+    modis_filled = np.nan_to_num(modis, nan=0.0) 
+    modis_norm = config.normalize(modis_filled)
+    
+    h, w = modis_norm.shape
+    
+    pad_h = get_pad(h, config.PATCH, config.STRIDE_TRAIN)
+    pad_w = get_pad(w, config.PATCH, config.STRIDE_TRAIN)
+    
+    modis_t = torch.from_numpy(modis_norm).unsqueeze(0).unsqueeze(0).float()
+    padded_modis = torch.nn.functional.pad(modis_t, (0, pad_w, 0, pad_h), mode='reflect')
+    
+    ph, pw = padded_modis.shape[2], padded_modis.shape[3]
+    sum_buffer = torch.zeros((1, 1, ph, pw), device=device)
+    weight_buffer = torch.zeros((1, 1, ph, pw), device=device)
+    
+    window_1d = np.hanning(config.PATCH)
+    window_2d = torch.from_numpy(np.outer(window_1d, window_1d)).float().to(device)
+    window_2d = window_2d.unsqueeze(0).unsqueeze(0)
+    
+    batch_size = config.BATCH
+    patches = []
+    coords = []
+    
+    padded_modis = padded_modis.to(device)
+    
+    with torch.no_grad():
+        for y in range(0, ph - config.PATCH + 1, config.STRIDE_TRAIN):
+            for x in range(0, pw - config.PATCH + 1, config.STRIDE_TRAIN):
+                patch = padded_modis[:, :, y:y+config.PATCH, x:x+config.PATCH]
+                patches.append(patch)
+                coords.append((y, x))
+                
+                if len(patches) == batch_size:
+                    batch_in = torch.cat(patches, dim=0)
+                    batch_out = model(batch_in)
+                    
+                    for i in range(len(patches)):
+                        cy, cx = coords[i]
+                        pred = batch_out[i:i+1]
+                        sum_buffer[:, :, cy:cy+config.PATCH, cx:cx+config.PATCH] += pred * window_2d
+                        weight_buffer[:, :, cy:cy+config.PATCH, cx:cx+config.PATCH] += window_2d
+                        
+                    patches = []
+                    coords = []
+                    
+        if len(patches) > 0:
+            batch_in = torch.cat(patches, dim=0)
+            batch_out = model(batch_in)
+            
+            for i in range(len(patches)):
+                cy, cx = coords[i]
+                pred = batch_out[i:i+1]
+                sum_buffer[:, :, cy:cy+config.PATCH, cx:cx+config.PATCH] += pred * window_2d
+                weight_buffer[:, :, cy:cy+config.PATCH, cx:cx+config.PATCH] += window_2d
+                
+    weight_buffer = torch.clamp(weight_buffer, min=1e-8)
+    final_pred_padded = sum_buffer / weight_buffer
+    
+    final_pred_norm_t = final_pred_padded[0, 0, :h, :w].cpu().numpy()
+    final_pred = config.denormalize(final_pred_norm_t)
+    
+    final_pred_out = final_pred.copy()
+    final_pred_out[~valid_mask] = config.NODATA_THRESHOLD
+    
+    out_tif = config.COMPARISONS_DIR / f"stitched_{date}.tif"
+    out_png = config.COMPARISONS_DIR / f"stitched_{date}.png"
+    
+    if HAS_RASTERIO:
+        src_path = config.MODIS_DIR / f"Modis_{date}_LST.tif"
+        with rasterio.open(src_path) as src:
+            profile = src.profile
+        profile.update(dtype=rasterio.float32, count=1, nodata=config.NODATA_THRESHOLD)
+        with rasterio.open(out_tif, 'w', **profile) as dst:
+            dst.write(final_pred_out, 1)
+    else:
+        tifffile.imwrite(out_tif, final_pred_out)
+        
+    landsat, landsat_mask, _ = load_scene('landsat', date)
+    final_mask = valid_mask & landsat_mask
+    
+    modis_viz = np.where(final_mask, modis, np.nan)
+    pred_viz = np.where(final_mask, final_pred, np.nan)
+    landsat_viz = np.where(final_mask, landsat, np.nan)
+    error_viz = np.where(final_mask, final_pred - landsat, np.nan)
+    
+    fig, axes = plt.subplots(1, 4, figsize=(20, 5))
+    vmin, vmax = np.nanpercentile(landsat_viz, [2, 98])
+    
+    im0 = axes[0].imshow(modis_viz, cmap='inferno', vmin=vmin, vmax=vmax)
+    axes[0].set_title(f"MODIS ({date})")
+    plt.colorbar(im0, ax=axes[0], fraction=0.046, pad=0.04)
+    
+    im1 = axes[1].imshow(pred_viz, cmap='inferno', vmin=vmin, vmax=vmax)
+    axes[1].set_title("Stitched UNet")
+    plt.colorbar(im1, ax=axes[1], fraction=0.046, pad=0.04)
+    
+    im2 = axes[2].imshow(landsat_viz, cmap='inferno', vmin=vmin, vmax=vmax)
+    axes[2].set_title("Landsat Target")
+    plt.colorbar(im2, ax=axes[2], fraction=0.046, pad=0.04)
+    
+    abs_max = np.nanmax(np.abs(error_viz))
+    abs_max = min(abs_max, 10.0) 
+    im3 = axes[3].imshow(error_viz, cmap='RdBu_r', vmin=-abs_max, vmax=abs_max)
+    axes[3].set_title("Error (Pred - Target)")
+    plt.colorbar(im3, ax=axes[3], fraction=0.046, pad=0.04)
+    
+    for ax in axes:
+        ax.axis('off')
+        
+    plt.tight_layout()
+    plt.savefig(out_png, dpi=150)
+    plt.close(fig)
+    
+    final_pred_norm_eval = config.normalize(final_pred)
+    landsat_norm = config.normalize(landsat)
+    
+    metrics = evaluate_pairs(final_pred_norm_eval, landsat_norm, final_mask)
+    metrics['heldout_date'] = date
+    return metrics
+
+if __name__ == "__main__":
+    dates = list_pairs()
+    all_metrics = []
+    
+    print("Starting full-scene inference and re-stitching...")
+    for d in dates:
+        ckpt = config.MODELS_DIR / f"unet_fold_{d}.pt"
+        if not ckpt.exists():
+            print(f"Skipping {d}, no checkpoint found.")
+            continue
+        print(f"Processing scene {d}...")
+        m = predict_scene(ckpt, d)
+        all_metrics.append(m)
+        
+    if all_metrics:
+        df = pd.DataFrame(all_metrics)
+        mean_row = {'heldout_date': 'MEAN'}
+        std_row = {'heldout_date': 'STD'}
+        for col in df.columns:
+            if col != 'heldout_date':
+                mean_row[col] = df[col].mean()
+                std_row[col] = df[col].std()
+        df = pd.concat([df, pd.DataFrame([mean_row, std_row])], ignore_index=True)
+        out_csv = config.COMPARISONS_DIR / "fullscene_metrics.csv"
+        df.to_csv(out_csv, index=False)
+        print(f"Saved fullscene metrics to {out_csv}")
+        print(df.to_string(index=False))
