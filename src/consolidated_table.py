@@ -29,14 +29,18 @@ for _, r in mt.iterrows():
                  "mae": r["mae_mean"], "bias": r["bias_mean"], "psnr": r["psnr_mean"],
                  "ssim": r["ssim_mean"], "grad_corr": r["grad_corr_mean"]})
 
-rows.append(mean_row(C / "starfm_summary.csv", "STARFM (single-pair)", "full-scene"))
+rows.append(mean_row(C / "starfm_summary.csv", "STARFM (single-pair) [superseded]", "full-scene"))
 rows.append(mean_row(C / "unet_doy_all_folds_summary.csv", "DOY-UNet [REJECTED]", "patch"))
-rows.append(mean_row(C / "unet_guided_all_folds_summary.csv", "Guided UNet", "patch"))
+rows.append(mean_row(C / "unet_guided_all_folds_summary.csv", "Guided UNet [superseded]", "patch"))
 rows.append(mean_row(C / "fullscene_metrics.csv", "Plain UNet", "full-scene"))
-rows.append(mean_row(C / "fullscene_metrics_guided.csv", "Guided UNet", "full-scene"))
+rows.append(mean_row(C / "fullscene_metrics_guided.csv", "Guided UNet [superseded]", "full-scene"))
 rows.append({"model": "UNet+GAN [GATE FAILED, dev fold only]", "level": "patch (dev fold)",
              "rmse": 1.97, "mae": None, "bias": None, "psnr": None, "ssim": None,
              "grad_corr": -0.0039})
+rows.append(mean_row(C / "unet_residual_p20_all_folds_summary.csv", "Residual-guided UNet", "patch"))
+rows.append(mean_row(C / "fullscene_metrics_residual.csv", "Residual-guided UNet", "full-scene"))
+rows.append(mean_row(C / "starfm_multiref_summary.csv", "STARFM (multi-reference)", "full-scene"))
+rows.append(mean_row(C / "selector_ensemble_summary.csv", "Selector ensemble [FINAL BEST]", "full-scene"))
 
 df = pd.DataFrame(rows)[["model", "level", "rmse", "mae", "bias", "psnr", "ssim", "grad_corr"]]
 df = df.round(4)

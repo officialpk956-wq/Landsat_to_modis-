@@ -464,6 +464,14 @@ of what we learned and when, including things we later learned were wrong.
   approaches, consistent with F5/F9/F10: this fold's failure is a
   fundamentally different, offset-driven problem that no reframing of the
   spatial-detail target touches.
+- **Significance caveat (added after full-scene stitching + paired testing,
+  see F17's prerequisite work):** on the full-scene basis (not patch-level),
+  a paired Wilcoxon test of residual-vs-guided across all 7 folds gives
+  p=0.58 (RMSE), p=0.81 (grad_corr), p=0.94 (SSIM) — none reach significance
+  at this sample size, despite the mean improvement holding in all three.
+  This does not overturn the finding, but the honest framing is "consistent
+  directional improvement, not yet statistically distinguishable from
+  chance at n=7" rather than a proven win. (`outputs/comparisons/significance_test.csv`)
 - **Interpretation:** Decoupling the offset correction from the network's
   learning target — rather than asking one network to implicitly learn
   both — measurably helps on every well-behaved scene. This is the first
@@ -590,6 +598,15 @@ of what we learned and when, including things we later learned were wrong.
   240223 but clearly better than STARFM's 6.86-8.14 on the same 3 folds.
   (`outputs/comparisons/selector_ensemble_summary.csv`,
   `outputs/comparisons/fullscene_metrics_residual.csv`)
+- **Significance caveat:** paired Wilcoxon tests (selector vs. STARFM-multiref,
+  selector vs. residual-UNet, both full-scene) give p=0.125-0.50 across
+  rmse/grad_corr/ssim — directionally consistent with the selector winning,
+  but not reaching significance at this sample size (effective n is 3-4 for
+  these comparisons specifically, since the selector's prediction is
+  identical to one of the two methods on the folds where it doesn't switch,
+  reducing the number of informative paired differences). Report as a
+  consistent trend, not a statistically proven win.
+  (`outputs/comparisons/significance_test.csv`)
 - **Interpretation:** The selector beats residual-UNet-alone on BOTH metrics
   simultaneously (lower RMSE AND ~2x higher grad_corr) and beats
   STARFM-alone's RMSE by a wide margin (2.13 vs 3.15) while only giving up
@@ -765,15 +782,19 @@ of what we learned and when, including things we later learned were wrong.
   suppression. No longer open; resolved as a refinement of F6.
 
 ### Still open (final, as of project close)
-1. **What drives the 240223 offset anomaly?** Confirmed NOT calendar date
-   (F7), NOT scene-mean temperature (F9), NOT real historical temperature/
-   diurnal-range/precipitation at the actual site (F15, R²<0.12 for every
-   variable tested). Confirmed the anomaly is also spatially structured/noisy
-   in a way no other date is (F10), and is not fixed by residual reframing
-   (F14) or spatial-detail guidance (F13) — it is robust to every fix
-   attempted. The single remaining untested lead: whether 240223's MODIS
-   scene came from a different satellite/product (e.g. Terra vs Aqua) than
-   the other 6 dates — this would need to be confirmed with whoever supplied
-   the original data, not derivable from the delivered GeoTIFFs alone. This
-   is the project's one genuinely unresolved question, left as a direction
-   for future work rather than a project deliverable.
+1. **What drives the 240223 offset anomaly?** Eight independent hypotheses
+   tested and refuted: calendar date (F7), scene-mean temperature (F9), real
+   historical air temperature/diurnal range/rainfall (F15), land cover (F18),
+   MODIS granule cloud cover (F18), and actual per-pixel MODIS overpass time
+   extracted directly from the source HDF granules (F19) — see
+   `outputs/comparisons/offset_anomaly_elimination_table.csv` for the full
+   consolidated list with method and statistic for each. Also not fixed by
+   any modeling approach: residual reframing (F14), spatial-detail guidance
+   (F13), or multi-reference STARFM (F16/F17) — it is robust to every fix
+   attempted. What remains untested requires information not present even in
+   the source MODIS granules examined (e.g. Landsat's exact scene-center time
+   for a direct gap calculation, or the LST retrieval algorithm's atmospheric/
+   emissivity correction inputs). This is the project's one genuinely
+   unresolved question, left as a direction for future work rather than a
+   project deliverable — and one of the most thoroughly investigated negative
+   results in the project, not an unexamined gap.
