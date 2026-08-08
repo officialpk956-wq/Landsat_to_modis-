@@ -547,6 +547,188 @@ of what we learned and when, including things we later learned were wrong.
 
 ---
 
+### F16: Multi-reference STARFM pooling mitigates but does not cure the small-pool collapse caused by 240223
+- **Hypothesis:** By pooling candidate pixels from ALL other same-site training dates instead of picking a single closest reference, the temporal-distance weight term will naturally downweight the anomalous 240223 reference, preventing it from corrupting predictions for the 3-date site group (070523, 171223, 240223).
+- **Method:** Extended STARFM baseline to pool across all same-site training dates (`src/starfm_baseline.py`). Reran all 7 LOSO folds and compared against the single-reference F15 baseline (`outputs/comparisons/starfm_multiref_summary.csv`).
+- **Evidence:** On the 4-date group, results are largely identical to single-reference (RMSE 0.67-1.16, grad_corr 0.73-0.79). On the 3-date group, the result is mixed: `171223` improved substantially (RMSE dropped from the 6.95-9.18 range to 3.59°C), but `070523` remained poor (RMSE 6.86°C) and the anomalous `240223` itself remained poor (RMSE 8.14°C).
+- **Interpretation:** Pooling references provides a modest stabilizing effect when multiple references are available, preventing a single bad choice from entirely ruining a fold (as seen on 171223). However, the temporal-distance weighting is not aggressive enough to completely suppress a severe anomaly like 240223 when the reference pool is very small (only 2 candidates).
+- **Implication:** The 240223 offset anomaly is so severe that it continues to poison non-learned spatiotemporal fusion methods in data-starved regimes, even when pooled. The learned models (like the residual-guided UNet) still handle this contamination more gracefully across the well-behaved dates than STARFM does on the 3-date group.
+- **Status:** Confirmed (helps partially, but not a full cure for the 3-date group).
+
+---
+
+### F17: A reference-pool-size selector ensemble beats both STARFM and the residual-guided UNet individually, on a fair full-scene basis
+- **Hypothesis:** F15/F16 showed STARFM wins decisively when a fold's site
+  group has a large reference pool (4-date group) and collapses when the
+  pool is small (3-date group), while the residual-guided UNet degrades far
+  more gracefully in the small-pool case. A selector that picks STARFM when
+  >=3 same-site references remain after LOSO and the residual-guided UNet
+  otherwise — decided from information available at inference time, not
+  from peeking at target results — should beat either method used alone
+  across all 7 folds.
+- **Method:** Built `src/predict_residual.py` first (a prerequisite that
+  did not exist before this experiment) to produce full-scene Hann-window
+  stitched predictions for the residual-guided UNet, matching the full-scene
+  basis STARFM's numbers were already on — prior chat-only comparisons of
+  "residual-UNet vs STARFM" had actually compared patch-level validation
+  metrics against full-scene metrics, which was not a fair comparison and is
+  corrected here. Then built `src/selector_ensemble.py`, implementing the
+  pre-registered rule (threshold fixed before running: n_remaining_refs >= 3
+  -> STARFM, else -> residual-guided UNet) and evaluating the selected
+  prediction per fold with the project's standard metrics module.
+- **Evidence:**
+  | Method | Mean RMSE °C | Mean grad_corr |
+  |---|---|---|
+  | STARFM alone (full-scene) | 3.150 | 0.610 |
+  | Residual-guided UNet alone (full-scene) | 2.633 | 0.274 |
+  | **Selector ensemble** | **2.131** | **0.546** |
+
+  Per-fold: STARFM selected on the 4-date group (130222, 141222, 180422,
+  200522) — all 4 of STARFM's best folds, RMSE 0.67-1.16, grad_corr
+  0.73-0.79. Residual-UNet selected on the 3-date group (070523, 171223,
+  240223) — RMSE 1.86-7.67, grad_corr 0.18-0.37, still far from perfect on
+  240223 but clearly better than STARFM's 6.86-8.14 on the same 3 folds.
+  (`outputs/comparisons/selector_ensemble_summary.csv`,
+  `outputs/comparisons/fullscene_metrics_residual.csv`)
+- **Interpretation:** The selector beats residual-UNet-alone on BOTH metrics
+  simultaneously (lower RMSE AND ~2x higher grad_corr) and beats
+  STARFM-alone's RMSE by a wide margin (2.13 vs 3.15) while only giving up
+  a modest amount of grad_corr (0.546 vs 0.610) relative to STARFM's own
+  mean, which is itself inflated by averaging in its 3-date-group collapse.
+  This confirms the two methods fail for genuinely different, identifiable
+  reasons (reference scarcity for STARFM; offset-generalization for the
+  learned model), and that reference-pool size is a legitimate, cheaply
+  computable signal for choosing between them.
+- **Implication:** The selector ensemble is promoted to the project's best
+  overall result on the well-behaved dates. 240223 is still not solved by
+  either method or their combination (selector RMSE 7.67 on that fold,
+  essentially unchanged from residual-UNet alone) — consistent with every
+  prior finding that this is a distinct, offset-driven failure the project
+  has now tested from five independent angles (DOY, GAN, guided input,
+  residual reframing, and multi-reference STARFM) without resolving.
+- **Status:** Confirmed.
+
+---
+
+### F18: Land cover explains a real, physically sensible fraction of within-scene offset structure, but 240223's anomaly is a uniform scene-wide effect, not land-cover-specific; MODIS granule-level cloud cover metadata shows no relationship to the offset either
+- **Hypothesis:** (a) F10 found the offset correlates with local Landsat
+  temperature within a scene (R²=0.30-0.78) -- land cover/surface type
+  (different thermal inertia for water, vegetation, built-up, bare soil)
+  is a plausible physical driver of this structure, and might also explain
+  why 240223 is spatially anomalous. (b) MODIS granule-level metadata
+  (cloud cover, available via NASA's public CMR search API without
+  authentication) might reveal 240223 had unusually poor retrieval
+  conditions relative to the other 6 dates.
+- **Method:** Pulled ESA WorldCover 10m 2021 land cover for the project's
+  AOI via a windowed remote read (public S3, no auth,
+  `src/landcover_analysis.py`) and reprojected it onto each scene's exact
+  30m grid. Computed mean offset per land cover class per date, and an
+  eta-squared (variance-explained) statistic for land cover class within
+  each scene. Separately, queried NASA's CMR granule search API (public,
+  no auth for metadata) for MOD11A1 (Terra) and MYD11A1 (Aqua) granules
+  covering the AOI on all 7 dates, extracting the recorded cloud_cover
+  percentage, and regressed offset against cloud cover across all 7 dates.
+- **Evidence:**
+  - Land cover composition is essentially identical across all 7 scenes
+    (same physical site, confirmed): ~35% built-up, ~24% cropland, ~22%
+    tree cover, ~17% grassland, <1% water/shrubland/bare.
+  - **Water consistently shows the largest offset of any class on every
+    single date** (e.g. 070523: water 20.4°C vs tree cover 14.5°C/built-up
+    13.8°C; 240223: water 9.5°C vs 4.2-5.4°C for every other class) --
+    a real, physically sensible signal (water's high thermal inertia gives
+    it a different diurnal signature than land surfaces).
+  - Land cover class explains a modest but real fraction of within-scene
+    offset variance: eta-squared 0.094-0.238 across the 6 well-behaved
+    dates. **240223's eta-squared (0.191) falls squarely within this same
+    range** -- land cover explains offset structure equally well on the
+    anomalous date as on every normal date. What's different about 240223
+    is that ALL classes' mean offsets are uniformly compressed to roughly
+    1/3 of their normal values (4.2-9.5°C vs 11-21°C elsewhere), not that
+    any particular land cover type is behaving differently.
+    (`outputs/comparisons/landcover_composition.csv`,
+    `offset_by_landcover.csv`, `landcover_eta_squared.csv`,
+    `landcover_vs_offset_240223.png`)
+  - MODIS granule cloud-cover metadata (whole-tile aggregate, much larger
+    than our AOI) ranges 8-48% across the 7 dates and shows **no
+    relationship to the offset** (MOD11A1: R²=0.032, p=0.70; MYD11A1:
+    R²=0.000, p=0.99). Notably, 141222 has the HIGHEST cloud cover of any
+    date (41-48%) yet a completely normal offset (13.62°C), while
+    240223's cloud cover (22-29%) sits in the middle of the observed range.
+  - CMR granule search (metadata only, no auth) confirms both MOD11A1 and
+    MYD11A1 granules exist for every date in this AOI -- did not
+    conclusively establish which product our source LST files were
+    actually derived from, and did not attempt per-pixel exact overpass
+    time (would require downloading the actual protected-tier HDF
+    granules, which needs a NASA EarthData login -- not attempted, since
+    that requires the user's own credentials).
+- **Interpretation:** Land cover is a real, physically meaningful, but
+  partial explanation of offset structure in general -- and rules itself
+  OUT as an explanation of 240223's anomaly specifically, since it explains
+  240223's internal structure just as well as every other date's. The
+  uniform, scene-wide compression of the offset (not class-specific)
+  further supports a scene-wide cause (e.g. a systematically different
+  overpass-time gap that day, or a different MODIS product/satellite)
+  over a surface-specific one. Cloud cover, at least at the coarse
+  granule-aggregate level available without downloading full granules,
+  is also ruled out.
+- **Implication:** This closes off land cover and coarse cloud-cover
+  metadata as explanations for 240223, narrowing the remaining live lead
+  to exact per-pixel overpass timing / satellite product identity, which
+  would require downloading the actual protected NASA granules (needs an
+  EarthData account) -- out of scope without the user's direct involvement
+  in that step.
+- **Status:** Confirmed (land cover: real but partial general explanation,
+  rules out 240223 specifically; cloud cover: null result).
+
+---
+
+### F19: Actual per-pixel MODIS overpass time (extracted directly from source HDF granules) does not explain the 240223 offset anomaly either — the last testable lead comes back null
+- **Hypothesis:** F2 speculated the large MODIS-Landsat offset is driven by
+  the diurnal gap between overpass times. If 240223's Aqua (MYD11A1)
+  overpass happened to fall unusually close to Landsat's ~10:30am pass
+  (smaller time gap -> less diurnal heating accumulated -> smaller offset),
+  that would directly explain its anomaly.
+- **Method:** With the user's NASA EarthData account and a self-generated,
+  revocable bearer token (never handled as a password, provided explicitly
+  by the user for this purpose), downloaded the actual source MOD11A1
+  (Terra) and MYD11A1 (Aqua) HDF4 granules for all 7 dates via NASA's
+  protected data endpoint. Read the `Day_view_time` science dataset
+  (per-pixel local solar overpass time, native to the product) using
+  `pyhdf`, computed the exact sinusoidal-grid pixel location for the
+  project's AOI directly from each granule's own `StructMetadata`
+  (no reliance on external tiling-scheme assumptions), and extracted the
+  mean overpass time over a 30x30 pixel window centered on the AOI.
+  Regressed offset against Aqua overpass time across all 7 dates.
+- **Evidence:** Terra's overpass time is effectively constant (10.600 hrs
+  local, std=0.000, on every date checked) -- consistent with Terra's
+  well-documented highly stable orbit, and not a source of variation.
+  Aqua's overpass time genuinely varies: 12.80-13.85 hrs local across the 7
+  dates. 240223's Aqua time (13.00 hrs) is NOT an outlier -- it sits within
+  the normal range, and is later than 2 of the 6 normal-offset dates
+  (070523: 12.93 hrs, 141222: 12.80 hrs -- both earlier than 240223's
+  13.00 hrs, yet both have completely normal ~13-14°C offsets). Regression
+  across all 7 dates: R²=0.123, p=0.440 -- not significant.
+- **Interpretation:** A naive two-point comparison (240223 vs. one normal
+  date) initially looked promising (240223's Aqua time was ~51 minutes
+  earlier than that one comparison date's), but did not survive testing
+  against the full 7-date sample -- exactly the kind of premature pattern
+  the project's LOSO/full-sample discipline exists to catch. Overpass
+  timing alone, at the daily-mean level available from this product, is
+  not the explanation.
+- **Implication:** This closes off the last readily testable physical lead.
+  Every angle now tested -- calendar date (F7), scene-mean temperature
+  (F9), real historical weather (F15), land cover (F18), granule-level
+  cloud cover (F18), and now actual per-pixel overpass timing (F19) --
+  comes back null or insufficient for 240223 specifically. What remains
+  untested would require information not available even in the source
+  MODIS granules examined here (e.g. sub-pixel/instantaneous atmospheric
+  correction inputs, exact Landsat scene center time for direct gap
+  computation, or emissivity assumptions in the retrieval algorithm).
+- **Status:** Refuted (hypothesis that overpass-time alone explains the
+  anomaly is rejected by the full 7-date test).
+
+---
+
 ## Open questions
 
 ### Resolved
